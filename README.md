@@ -23,4 +23,3 @@ Run the test task with:
 ```
 
 The project is configured for JUnit Platform, but no tests are currently present.
-# Inky
