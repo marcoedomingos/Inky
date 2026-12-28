@@ -145,6 +145,21 @@ class GameModelTest {
                         break;
                     }
                 }
+                if (phase == GameModel.Phase.MOLTEN_ERA) {
+                    if (x >= 17.85 && x <= 18.30) {
+                        game.pressSpace();
+                    } else {
+                        for (MoltenProps.Platform p : MoltenProps.INSTANCE.getPLATFORMS()) {
+                            if (x >= p.getEndX() - 0.20 && x <= p.getEndX()) {
+                                game.pressSpace();
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else if (phase == GameModel.Phase.MOLTEN_ERA && x >= GameModel.MOLTEN_LENGTH
+                    && game.getVerticalVelocity() < -0.2 && game.getAirJumpsRemaining() > 0) {
+                game.pressSpace();
             }
             game.advance(0.02);
         }

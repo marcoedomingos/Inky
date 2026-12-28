@@ -22,6 +22,9 @@ class GameModel {
         private const val RUN_SCREEN_X = 0.32
         private const val RUN_SCREEN_PER_UNIT = 0.4
         private const val FOLLOW_SCREEN_X = 0.45
+        private const val RETREAT_SCREEN_X = 0.22
+        private const val CAMERA_FOLLOW_RATE = 11.0
+        private const val COYOTE_TIME = 0.12
         /** Distance Inky must walk forward through the White Void to reach the Molten Era on his own. */
         const val VOID_EXIT_DISTANCE = 6.0
         /** Memory triggers in the White Void; each one found paints more of the Molten Era into the void. */
@@ -36,12 +39,39 @@ class GameModel {
         private const val FALLING_TIME_SCALE = 0.4
         private const val GEYSER_TIME = 18.5
         /** Level layout, in level units measured from where Inky enters each era (1 unit = 1 s at full speed). */
-        const val MOLTEN_LENGTH = 14.0
+        const val MOLTEN_LENGTH = 18.0
+        /** Right past the geyser at [MOLTEN_LENGTH], an endless unjumpable river of lava blocks the path. */
+        const val MOLTEN_LAVA_RIVER_START = MOLTEN_LENGTH + 0.32
         const val ICE_LENGTH = 22.0
         const val HAZARD_WIDTH = 0.8
+        private const val POINT_HAZARD_WIDTH = 0.55
         const val MEMORY_PICKUP_RADIUS = 0.35
-        private val MOLTEN_GAPS = doubleArrayOf(3.5, 7.0, 10.5)
+        private val MOLTEN_HAZARD_STARTS = doubleArrayOf(3.0, 6.0, 9.0, 12.0, 15.0)
+        private val MOLTEN_HAZARD_WIDTHS = doubleArrayOf(
+            HAZARD_WIDTH,
+            POINT_HAZARD_WIDTH,
+            HAZARD_WIDTH,
+            POINT_HAZARD_WIDTH,
+            HAZARD_WIDTH,
+        )
+        private val MOLTEN_HAZARD_KINDS = arrayOf(
+            MoltenHazardKind.LAVA_CHASM,
+            MoltenHazardKind.ROCK_SPIKES,
+            MoltenHazardKind.LAVA_CHASM,
+            MoltenHazardKind.LAVA_DRIP,
+            MoltenHazardKind.LAVA_CHASM,
+        )
+        private val MOLTEN_CHASMS = doubleArrayOf(3.0, 9.0, 15.0)
         private val ICE_GAPS = doubleArrayOf(3.0, 7.0, 11.0, 15.0, 19.0)
+        private val ICE_HAZARD_KINDS = arrayOf(
+            IceHazardKind.CRYSTAL_SPIKES,
+            IceHazardKind.ROLLING_SNOWBALL,
+            IceHazardKind.ICICLE_CLUSTER,
+            IceHazardKind.BLIZZARD_TORNADO,
+            IceHazardKind.SPIKE_WHEEL,
+        )
+        private const val SPRING_TRIGGER_RADIUS = 0.22
+        private const val SPRING_VELOCITY_MULTIPLIER = 1.06
         private val MEMORY_POSITIONS = doubleArrayOf(1.5, 4.5, 6.0, 8.5, 10.0, 13.0, 17.0, 20.5)
         private val REVEAL_LINES = arrayOf(
             "YOU ARE EARTH. MEMBER #3 OF CLOUD9.",
@@ -64,6 +94,20 @@ class GameModel {
         GAME_OVER,
     }
 
+    enum class MoltenHazardKind {
+        LAVA_CHASM,
+        ROCK_SPIKES,
+        LAVA_DRIP,
+    }
+
+    enum class IceHazardKind {
+        CRYSTAL_SPIKES,
+        ROLLING_SNOWBALL,
+        ICICLE_CLUSTER,
+        BLIZZARD_TORNADO,
+        SPIKE_WHEEL,
+    }
+
     private val collectedMemories = BooleanArray(MEMORY_TOTAL)
     private val initials = CharArray(3) { 'A' }
 
@@ -73,25 +117,50 @@ class GameModel {
     private var height = 0.0
     private var verticalVelocity = 0.0
     private var airborne = false
+    private var airJumpsRemaining = 1
     private var jumpHeld = false
     private var jumpBufferRemaining = 0.0
+    private var coyoteRemaining = 0.0
     private var runSpeed = 0.0
+    private var walkCycleSeconds = 0.0
     private var distance = 0.0
+    private var cameraWorldX = 0.0
     private var phaseStartDistance = 0.0
+    private var checkpointDistance = 0.0
+    private var moltenPhaseStartDistance = 0.0
+    private var stageOriginDistance = 0.0
     private var landingSquash = 0.0
     private var moveDirection = 0
     private var facing = 1
     private var lives = 3
     private var score = 0
+    private var comboCount = 0
+    private var lastScoreDelta = 0
     private var collectedMemoryCount = 0
     private val foundVoidTriggers = BooleanArray(VOID_TRIGGER_POSITIONS.size)
     private var foundVoidTriggerCount = 0
     private var moltenReveal = 0.0
+    private var moltenGeyserActive = false
     private var revealIndex = 0
     private var initialsCursor = 0
     private var waterHat = false
     private var snowPileBuilt = false
+    private var snowTaps = 0
+    private var snowTapPuffElapsed = Double.POSITIVE_INFINITY
+    private var landedSnowMountainHeight = 0.0
     private var snowLandingAchieved = false
+    private var lastBouncedSpringIndex = -1
+    private var screenShake = 0.0
+    private var hitstopRemaining = 0.0
+    private var hurtFlash = 0.0
+    private var soulRespawnEnabled = false
+    private var soulMode = false
+    private var soulTargetDistance = 0.0
+    private var soulCollapseElapsed = 0.0
+    private val SOUL_COLLAPSE_DURATION = 5.5
+    private var pickupBurstElapsed = Double.POSITIVE_INFINITY
+    private var pickupBurstWorldX = 0.0
+    private var pickupBurstHeight = 0.0
 
     fun advance(seconds: Double) {
         if (!seconds.isFinite() || seconds <= 0.0) return
@@ -106,7 +175,12 @@ class GameModel {
 
     fun pressSpace() {
         when (phase) {
-            Phase.FALLING -> snowPileBuilt = true
+            Phase.FALLING -> {
+                snowPileBuilt = true
+                snowTaps = (snowTaps + 1).coerceAtMost(5)
+                snowTapPuffElapsed = 0.0
+                screenShake = maxOf(screenShake, 0.25)
+            }
             Phase.REVEAL -> {
                 revealIndex++
                 if (revealIndex >= REVEAL_LINES.size) {
@@ -142,13 +216,23 @@ class GameModel {
     fun continueFromVoid() {
         if (phase != Phase.WHITE_VOID) return
         resetBody()
+        runSpeed = 0.0
         moltenReveal = 1.0
-        changePhase(Phase.MOLTEN_ERA)
+        changePhase(Phase.MOLTEN_ERA, resetStageOrigin = true)
     }
 
     private fun tryJump(): Boolean {
-        if (airborne) return false
+        if (airborne && coyoteRemaining <= 0.0) {
+            if (airJumpsRemaining <= 0) return false
+            airJumpsRemaining--
+            verticalVelocity = JUMP_VELOCITY * 0.92
+            jumpBufferRemaining = 0.0
+            landingSquash = maxOf(landingSquash, 0.30)
+            return true
+        }
         airborne = true
+        airJumpsRemaining = 1
+        coyoteRemaining = 0.0
         jumpBufferRemaining = 0.0
         verticalVelocity = JUMP_VELOCITY
         landingSquash = maxOf(landingSquash, 0.35)
@@ -163,36 +247,113 @@ class GameModel {
             maxOf(target, runSpeed - RUN_DECELERATION * seconds)
         }
         distance += runSpeed * seconds
-        if (distance < phaseStartDistance) {
-            distance = phaseStartDistance
+        if (distance < stageOriginDistance) {
+            distance = stageOriginDistance
             if (runSpeed < 0.0) runSpeed = 0.0
         }
+        walkCycleSeconds += kotlin.math.abs(runSpeed) * seconds
+
+        if (running) {
+            val forwardSpan = followSpan()
+            val retreatSpan = (RETREAT_SCREEN_X - ENTRY_SCREEN_X) / screenSpeed()
+            val desiredCamera = when {
+                runSpeed > 1e-6 && distance - cameraWorldX > forwardSpan -> distance - forwardSpan
+                runSpeed < -1e-6 && distance - cameraWorldX < retreatSpan -> distance - retreatSpan
+                else -> cameraWorldX
+            }.coerceAtLeast(stageOriginDistance)
+            val blend = 1.0 - kotlin.math.exp(-CAMERA_FOLLOW_RATE * seconds)
+            cameraWorldX += (desiredCamera - cameraWorldX) * blend
+            // Hard-clamp so Inky never drifts off screen even during rapid acceleration.
+            val maxLead = (0.56 - ENTRY_SCREEN_X) / screenSpeed()
+            if (distance - cameraWorldX > maxLead) cameraWorldX = distance - maxLead
+            if (cameraWorldX < stageOriginDistance) cameraWorldX = stageOriginDistance
+            if (distance < cameraWorldX) cameraWorldX = distance
+        }
+
         landingSquash = maxOf(0.0, landingSquash - SQUASH_DECAY * seconds * landingSquash - seconds * 0.2)
         jumpBufferRemaining = maxOf(0.0, jumpBufferRemaining - seconds)
+        coyoteRemaining = maxOf(0.0, coyoteRemaining - seconds)
 
+        val supportHeight = activePlatformSupportHeight()
         if (!airborne) {
-            if (jumpBufferRemaining > 0.0) tryJump()
-            return
+            if (height > supportHeight) {
+                airborne = true
+                coyoteRemaining = COYOTE_TIME
+                verticalVelocity = 0.0
+            } else {
+                height = supportHeight
+                coyoteRemaining = COYOTE_TIME
+                if (jumpBufferRemaining > 0.0) tryJump()
+                return
+            }
         }
         val gravity = if (verticalVelocity < 0.0) GRAVITY * FALL_GRAVITY_MULTIPLIER else GRAVITY
+        val previousHeight = height
         val previousVelocity = verticalVelocity
         verticalVelocity -= gravity * seconds
         height += (previousVelocity + verticalVelocity) * 0.5 * seconds
+
+        if (supportHeight > 0.0 && verticalVelocity <= 0.0 && previousHeight >= supportHeight - 0.04 && height <= supportHeight) {
+            landingSquash = (-verticalVelocity / JUMP_VELOCITY).coerceIn(0.18, 0.75)
+            height = supportHeight
+            verticalVelocity = 0.0
+            airborne = false
+            airJumpsRemaining = 1
+            if (jumpBufferRemaining > 0.0) tryJump()
+            return
+        }
+
         if (height <= 0.0) {
             landingSquash = (-verticalVelocity / JUMP_VELOCITY).coerceIn(0.2, 1.0)
             height = 0.0
             verticalVelocity = 0.0
             airborne = false
+            airJumpsRemaining = 1
             if (jumpBufferRemaining > 0.0) tryJump()
         }
+    }
+
+    private fun activePlatformSupportHeight(): Double {
+        val x = phaseWalked()
+        if (phase == Phase.MOLTEN_ERA) {
+            for (p in MoltenProps.PLATFORMS) {
+                if (x >= p.startX && x <= p.endX) return p.jumpHeight
+            }
+            return 0.0
+        }
+        if (phase != Phase.ICE_AGE) return 0.0
+        for (p in IceProps.PLATFORMS) {
+            if (x >= p.startX && x <= p.endX) return p.jumpHeight
+        }
+        return 0.0
+    }
+
+    private fun checkIceSprings() {
+        if (phase != Phase.ICE_AGE) return
+        val x = phaseWalked()
+        var nearAny = false
+        for (i in IceProps.SPRING_POSITIONS.indices) {
+            if (kotlin.math.abs(x - IceProps.SPRING_POSITIONS[i]) <= SPRING_TRIGGER_RADIUS) {
+                nearAny = true
+                if (lastBouncedSpringIndex != i && height < 0.25 && verticalVelocity <= 0.1) {
+                    lastBouncedSpringIndex = i
+                    airborne = true
+                    verticalVelocity = JUMP_VELOCITY * SPRING_VELOCITY_MULTIPLIER
+                    landingSquash = 0.65
+                }
+            }
+        }
+        if (!nearAny) lastBouncedSpringIndex = -1
     }
 
     private fun resetBody() {
         height = 0.0
         verticalVelocity = 0.0
         airborne = false
+        airJumpsRemaining = 1
         jumpHeld = false
         jumpBufferRemaining = 0.0
+        coyoteRemaining = 0.0
         landingSquash = 0.0
     }
 
@@ -209,6 +370,46 @@ class GameModel {
     }
 
     private fun advanceStep(realStep: Double) {
+        if (pickupBurstElapsed.isFinite()) pickupBurstElapsed += realStep
+        screenShake = maxOf(0.0, screenShake - realStep * 3.8)
+        hurtFlash = maxOf(0.0, hurtFlash - realStep * 1.8)
+        if (hitstopRemaining > 0.0) {
+            hitstopRemaining = maxOf(0.0, hitstopRemaining - realStep)
+            return
+        }
+        if (soulMode) {
+            // World time is frozen & collapsing; player must steer Inky's soul back to the checkpoint manually!
+            soulCollapseElapsed += realStep
+            if (soulCollapseElapsed >= SOUL_COLLAPSE_DURATION) {
+                soulMode = false
+                lives = 0
+                phase = Phase.GAME_OVER
+                phaseElapsed = 0.0
+                screenShake = 1.0
+                return
+            }
+            val dir = moveDirection.toDouble()
+            val step = dir * 2.8 * realStep
+            val maxD = maxOf(distance, soulTargetDistance) + 0.4
+            distance = (distance + step).coerceIn(soulTargetDistance, maxD)
+            val forwardSpan = followSpan()
+            val retreatSpan = (RETREAT_SCREEN_X - ENTRY_SCREEN_X) / screenSpeed()
+            val desiredCamera = when {
+                distance - cameraWorldX > forwardSpan -> distance - forwardSpan
+                distance - cameraWorldX < retreatSpan -> distance - retreatSpan
+                else -> cameraWorldX
+            }.coerceAtLeast(stageOriginDistance)
+            cameraWorldX += (desiredCamera - cameraWorldX) * (1.0 - kotlin.math.exp(-CAMERA_FOLLOW_RATE * realStep))
+            if (kotlin.math.abs(distance - soulTargetDistance) <= 0.16) {
+                distance = soulTargetDistance
+                soulMode = false
+                soulCollapseElapsed = 0.0
+                resetBody()
+                runSpeed = 0.0
+                screenShake = 0.28
+            }
+            return
+        }
         when (phase) {
             Phase.WHITE_VOID -> {
                 stepBody(realStep, running = true)
@@ -216,30 +417,49 @@ class GameModel {
                 findVoidTriggers()
                 val target = foundVoidTriggerCount.toDouble() / VOID_TRIGGER_POSITIONS.size
                 moltenReveal = minOf(target, moltenReveal + VOID_REVEAL_SPEED * realStep)
-                if (phaseWalked() >= VOID_EXIT_DISTANCE && foundVoidTriggerCount == VOID_TRIGGER_POSITIONS.size) {
-                    continueFromVoid()
+                if (phaseWalked() >= VOID_EXIT_DISTANCE &&
+                    foundVoidTriggerCount == VOID_TRIGGER_POSITIONS.size &&
+                    moltenReveal >= 1.0 - 1e-6
+                ) {
+                    moltenReveal = 1.0
+                    changePhase(Phase.MOLTEN_ERA, resetStageOrigin = false)
                 }
             }
             Phase.MOLTEN_ERA -> {
                 advanceRunner(realStep)
                 phaseElapsed += realStep
-                if (isInHazard(MOLTEN_GAPS) && !isAirborne()) {
+                if (phaseWalked() >= 10.6 && checkpointDistance < phaseStartDistance + 10.6) {
+                    checkpointDistance = phaseStartDistance + 10.6
+                }
+                if (isInMoltenHazard() && !isAirborne()) {
                     retryCurrentPhase()
-                } else if (phaseWalked() >= MOLTEN_LENGTH) {
+                } else if (phaseWalked() >= MoltenProps.CLIMB_MEMORY_X - 0.35 && height >= 0.95) {
+                    moltenGeyserActive = true
                     waterHat = true
+                    pickupBurstWorldX = phaseStartDistance + MoltenProps.CLIMB_MEMORY_X
+                    pickupBurstHeight = MoltenProps.CLIMB_MEMORY_HEIGHT
+                    pickupBurstElapsed = 0.0
                     resetBody()
-                    changePhase(Phase.FALLING)
+                    runSpeed = 0.0
+                    snowTaps = 0
+                    snowTapPuffElapsed = Double.POSITIVE_INFINITY
+                    snowPileBuilt = false
+                    screenShake = maxOf(screenShake, 0.65)
+                    changePhase(Phase.FALLING, resetStageOrigin = false)
                 }
             }
             Phase.FALLING -> {
                 runTimeSeconds += realStep
-                stepBody(realStep, running = false)
+                if (snowTapPuffElapsed.isFinite()) snowTapPuffElapsed += realStep
                 phaseElapsed += realStep * FALLING_TIME_SCALE
                 if (phaseElapsed >= FALLING_DURATION) {
                     if (snowPileBuilt) {
                         snowLandingAchieved = true
+                        landedSnowMountainHeight = getSnowMountainHeight()
                         landingSquash = 1.0
-                        changePhase(Phase.ICE_AGE)
+                        screenShake = maxOf(screenShake, 0.72)
+                        runSpeed = 0.0
+                        changePhase(Phase.ICE_AGE, resetStageOrigin = false)
                     } else {
                         retryCurrentPhase()
                     }
@@ -248,11 +468,15 @@ class GameModel {
             Phase.ICE_AGE -> {
                 advanceRunner(realStep)
                 phaseElapsed += realStep
+                if (phaseWalked() >= ICE_LENGTH * 0.5 && checkpointDistance < phaseStartDistance + ICE_LENGTH * 0.5) {
+                    checkpointDistance = phaseStartDistance + ICE_LENGTH * 0.5
+                }
+                checkIceSprings()
                 collectAvailableMemories()
-                if (isInHazard(ICE_GAPS) && !isAirborne()) {
+                if (isInHazard(ICE_GAPS) && !isAirborne() && height < 0.1) {
                     retryCurrentPhase()
                 } else if (phaseWalked() >= ICE_LENGTH) {
-                    changePhase(Phase.REVEAL)
+                    changePhase(Phase.REVEAL, resetStageOrigin = false)
                 }
             }
             Phase.REVEAL -> {
@@ -277,6 +501,10 @@ class GameModel {
             if (!foundVoidTriggers[i] && kotlin.math.abs(x - VOID_TRIGGER_POSITIONS[i]) <= MEMORY_PICKUP_RADIUS) {
                 foundVoidTriggers[i] = true
                 foundVoidTriggerCount++
+                pickupBurstWorldX = phaseStartDistance + VOID_TRIGGER_POSITIONS[i]
+                pickupBurstHeight = 0.0
+                pickupBurstElapsed = 0.0
+                screenShake = maxOf(screenShake, 0.22)
             }
         }
     }
@@ -287,9 +515,27 @@ class GameModel {
             if (!collectedMemories[i] && kotlin.math.abs(x - MEMORY_POSITIONS[i]) <= MEMORY_PICKUP_RADIUS) {
                 collectedMemories[i] = true
                 collectedMemoryCount++
-                score += 100
+                comboCount++
+                val points = 100 * comboCount.coerceAtMost(4)
+                lastScoreDelta = points
+                score += points
+                pickupBurstWorldX = phaseStartDistance + MEMORY_POSITIONS[i]
+                pickupBurstHeight = getMemoryOrbHeight(i)
+                pickupBurstElapsed = 0.0
+                screenShake = maxOf(screenShake, 0.28)
+                hitstopRemaining = 0.03
             }
         }
+    }
+
+    private fun isInMoltenHazard(): Boolean {
+        val x = phaseWalked()
+        for (i in MOLTEN_HAZARD_STARTS.indices) {
+            val start = MOLTEN_HAZARD_STARTS[i]
+            if (x >= start && x < start + MOLTEN_HAZARD_WIDTHS[i]) return true
+        }
+        if (x >= MOLTEN_LAVA_RIVER_START && height < 0.08) return true
+        return false
     }
 
     private fun isInHazard(hazardStarts: DoubleArray): Boolean {
@@ -299,23 +545,53 @@ class GameModel {
 
     private fun retryCurrentPhase() {
         lives--
+        comboCount = 0
+        screenShake = 0.9
+        hurtFlash = 1.0
+        hitstopRemaining = 0.055
         resetBody()
         runSpeed = 0.0
         snowPileBuilt = false
-        // Back to the start of the current level; collected memories are kept.
-        distance = phaseStartDistance
+        snowTaps = 0
+        snowTapPuffElapsed = Double.POSITIVE_INFINITY
+        lastBouncedSpringIndex = -1
+        // Respawn at the latest checkpoint in the current level; collected memories are kept.
+        val respawn = checkpointDistance.coerceAtLeast(phaseStartDistance)
         if (lives <= 0) {
+            soulMode = false
+            distance = respawn
             phase = Phase.GAME_OVER
             phaseElapsed = 0.0
+        } else if (soulRespawnEnabled && phase != Phase.FALLING && kotlin.math.abs(distance - respawn) > 0.2) {
+            // Enter frozen grayscale soul-guide mode; player must steer back before the world collapses.
+            soulMode = true
+            soulTargetDistance = respawn
+            soulCollapseElapsed = 0.0
+            phaseElapsed = phaseElapsed
         } else {
+            soulMode = false
+            distance = respawn
+            if (phase != Phase.FALLING) {
+                stageOriginDistance = phaseStartDistance
+                cameraWorldX = (respawn - followSpan()).coerceAtLeast(phaseStartDistance)
+                landedSnowMountainHeight = 0.0
+            }
             phaseElapsed = 0.0
         }
     }
 
-    private fun changePhase(nextPhase: Phase) {
+    private fun changePhase(nextPhase: Phase, resetStageOrigin: Boolean = true) {
+        if (nextPhase == Phase.MOLTEN_ERA) {
+            moltenPhaseStartDistance = distance
+        }
         phase = nextPhase
         phaseElapsed = 0.0
         phaseStartDistance = distance
+        checkpointDistance = distance
+        if (resetStageOrigin) {
+            stageOriginDistance = distance
+            cameraWorldX = distance
+        }
         if (nextPhase == Phase.REVEAL) revealIndex = 0
     }
 
@@ -325,41 +601,60 @@ class GameModel {
         runTimeSeconds = 0.0
         resetBody()
         runSpeed = 0.0
+        walkCycleSeconds = 0.0
         distance = 0.0
+        cameraWorldX = 0.0
         phaseStartDistance = 0.0
+        checkpointDistance = 0.0
+        moltenPhaseStartDistance = 0.0
+        stageOriginDistance = 0.0
         lives = 3
         score = 0
+        comboCount = 0
+        lastScoreDelta = 0
         collectedMemoryCount = 0
         revealIndex = 0
         initialsCursor = 0
         waterHat = false
         snowPileBuilt = false
+        snowTaps = 0
+        snowTapPuffElapsed = Double.POSITIVE_INFINITY
+        landedSnowMountainHeight = 0.0
         snowLandingAchieved = false
+        lastBouncedSpringIndex = -1
         facing = 1
         collectedMemories.fill(false)
         foundVoidTriggers.fill(false)
         foundVoidTriggerCount = 0
         moltenReveal = 0.0
+        moltenGeyserActive = false
+        soulMode = false
+        soulCollapseElapsed = 0.0
     }
 
     fun getNarration(): String = when (phase) {
         Phase.WHITE_VOID -> when {
             foundVoidTriggerCount == 0 && phaseElapsed < 3.0 -> "Keep going forward… …inky."
-            foundVoidTriggerCount == 0 -> "Inky? Okay, weird name. Could be worse."
-            foundVoidTriggerCount == 1 -> "Whoa. Ground. Rock. I'm starting to remember."
-            foundVoidTriggerCount == 2 -> "A sky… a night sky. Something's warming up down there."
-            else -> "It's all coming back. Hot. Molten. Keep going!"
+            foundVoidTriggerCount == 0 -> "Inky? Weird name. Nothing here… wait, a glowing crystal shard?"
+            foundVoidTriggerCount == 1 -> "Whoa. Basalt rock… glowing fissures underfoot. I'm remembering."
+            foundVoidTriggerCount == 2 -> "Cavern walls and stalactites… emerging right out of the void."
+            else -> "Heat. Magma. An ancient volcanic cavern—it's all coming back!"
         }
         Phase.MOLTEN_ERA -> when {
             phaseWalked() < 3.0 -> "Yep, definitely remember this. Hot. Very bad."
-            phaseWalked() < MOLTEN_LENGTH - 2.5 -> "Jump the cooling rock ledges!"
-            else -> "Dead end… wait. Is that water? On a lava floor?"
+            phaseWalked() < MOLTEN_LENGTH - 3.2 -> "Leap the bubbling lava, jagged spikes, and dripping magma!"
+            else -> "A huge river of lava blocks the way… wait, ride that geyser jet!"
         }
-        Phase.FALLING -> when {
-            phaseElapsed < 0.65 -> "WOOO—free hat! Best ride ever!"
-            phaseElapsed < 1.4 -> "Wait a second. What goes up… must come down."
-            phaseElapsed < 2.2 -> "HOLD ON—who is this Newton guy?!"
-            else -> "TAP SPACE TO PILE SNOW!"
+        Phase.FALLING -> {
+            val u = getFallingProgress()
+            when {
+                u < 0.36 -> "WOOO—blasted nearly into orbit! Free water hat!"
+                u < 0.46 -> "Only stars up here… wait. What goes up…"
+                u < 0.56 -> "HOLD ON—Newton's Law! Gravity!! I'm falling!!"
+                !snowPileBuilt -> "TAP SPACE TO BUILD A SNOW MOUNTAIN BELOW!"
+                getSnowMountainHeight() < 0.95 -> "KEEP TAPPING SPACE—PILE THAT SNOW MOUNTAIN HIGHER!"
+                else -> "SNOW MOUNTAIN READY—BRACE FOR LANDING!"
+            }
         }
         Phase.ICE_AGE -> if (phaseElapsed < 3.0) {
             "Phew! Where did all that snow even come from?"
@@ -381,24 +676,36 @@ class GameModel {
     private fun isRunningPhase(): Boolean =
         phase == Phase.WHITE_VOID || phase == Phase.MOLTEN_ERA || phase == Phase.ICE_AGE
 
+    private fun isWorldCameraPhase(): Boolean =
+        isRunningPhase() || phase == Phase.FALLING || phase == Phase.REVEAL || phase == Phase.RESULTS || phase == Phase.GAME_OVER
+
     private fun phaseWalked(): Double = maxOf(0.0, distance - phaseStartDistance)
 
+    private fun stageWalked(): Double = maxOf(0.0, distance - stageOriginDistance)
+
     /**
-     * Horizontal position of Inky as a fraction of the screen width. He walks across a still screen until he
-     * reaches the follow point; from there the camera scrolls continuously with him (a classic side-scroller).
+     * Horizontal position of Inky as a fraction of the screen width. Uses a smooth damped follow camera with a
+     * comfortable central deadzone so direction changes and stops feel fluid rather than rigid.
      */
-    fun getScreenX(): Double = if (isRunningPhase()) {
-        ENTRY_SCREEN_X + minOf(phaseWalked(), followSpan()) * screenSpeed()
+    fun getScreenX(): Double = if (isWorldCameraPhase()) {
+        ENTRY_SCREEN_X + (distance - cameraWorldX) * screenSpeed()
     } else {
         RUN_SCREEN_X
     }
 
-    /** World offset of the camera; it only moves when Inky walks past the follow point, never on its own. */
-    fun getCameraDistance(): Double = if (isRunningPhase()) {
-        phaseStartDistance + maxOf(0.0, phaseWalked() - followSpan())
+    /** World offset of the camera, smoothly tracking Inky across seamless era transitions. */
+    fun getCameraDistance(): Double = if (isWorldCameraPhase()) {
+        cameraWorldX
     } else {
-        phaseStartDistance
+        stageOriginDistance
     }
+
+    /** Phase-continuous walk-cycle clock accumulated from Inky's actual running distance. */
+    fun getWalkCycleSeconds(): Double = walkCycleSeconds
+
+    /** World distance where the current phase began (used to lock level hazards to the world tile grid). */
+    fun getPhaseStartDistance(): Double =
+        if (phase == Phase.FALLING && !isFallingGroundIceAge()) moltenPhaseStartDistance else phaseStartDistance
 
     fun getPhaseElapsed(): Double = phaseElapsed
 
@@ -408,6 +715,23 @@ class GameModel {
         Phase.MOLTEN_ERA -> 1.0
         else -> 0.0
     }
+
+    /** Level X of the current phase's mid-level checkpoint beacon. */
+    fun getCheckpointLevelX(): Double = when (phase) {
+        Phase.MOLTEN_ERA -> 10.6
+        Phase.ICE_AGE -> ICE_LENGTH * 0.5
+        else -> -1.0
+    }
+
+    /** True once the player has reached and activated the current phase's checkpoint beacon. */
+    fun isCheckpointReached(): Boolean =
+        (phase == Phase.MOLTEN_ERA || phase == Phase.ICE_AGE) &&
+            checkpointDistance >= phaseStartDistance + getCheckpointLevelX() - 1e-6
+
+    fun getAirJumpsRemaining(): Int = airJumpsRemaining
+
+    /** True once the Molten Era Memory shard has triggered the geyser eruption. */
+    fun isMoltenGeyserActive(): Boolean = moltenGeyserActive || phase == Phase.FALLING
 
     /** Level positions of the White Void memory triggers. */
     fun getVoidTriggerPositions(): DoubleArray =
@@ -428,19 +752,137 @@ class GameModel {
         else -> 0.0
     }
 
-    /** Level positions where hazards (lava gaps or ice obstacles) start; each is [HAZARD_WIDTH] wide. */
+    /** Level positions where hazards (lava chasms, spikes, lava drips, or ice obstacles) start. */
     fun getHazardStarts(): DoubleArray = when (phase) {
-        Phase.MOLTEN_ERA -> MOLTEN_GAPS.copyOf()
+        Phase.MOLTEN_ERA -> MOLTEN_HAZARD_STARTS.copyOf()
         Phase.ICE_AGE -> ICE_GAPS.copyOf()
         else -> DoubleArray(0)
+    }
+
+    /** Level positions of open lava chasms that carve gaps into the Molten Era basalt ground. */
+    fun getChasmStarts(): DoubleArray =
+        if (phase == Phase.MOLTEN_ERA || (phase == Phase.FALLING && !isFallingGroundIceAge())) {
+            MOLTEN_CHASMS.copyOf()
+        } else {
+            DoubleArray(0)
+        }
+
+    /** Level position where the endless unjumpable lava river starts, or +Infinity when absent. */
+    fun getLavaRiverStart(): Double =
+        if (phase == Phase.MOLTEN_ERA || (phase == Phase.FALLING && !isFallingGroundIceAge())) {
+            MOLTEN_LAVA_RIVER_START
+        } else {
+            Double.POSITIVE_INFINITY
+        }
+
+    /** Normalized 0..1 progress through the geyser-orbit-Newton-fall sequence ([Phase.FALLING]). */
+    fun getFallingProgress(): Double =
+        if (phase == Phase.FALLING) (phaseElapsed / FALLING_DURATION).coerceIn(0.0, 1.0) else 0.0
+
+    /**
+     * Vertical camera altitude (0 = ground level, 1 = high in starry near-orbit with ground completely out of view)
+     * during [Phase.FALLING].
+     */
+    fun getSkyAltitude(): Double {
+        if (phase != Phase.FALLING) return 0.0
+        val u = getFallingProgress()
+        return when {
+            u < 0.36 -> {
+                val t = u / 0.36
+                1.0 - (1.0 - t) * (1.0 - t)
+            }
+            u < 0.54 -> 1.0
+            else -> {
+                val s = ((u - 0.54) / 0.46).coerceIn(0.0, 1.0)
+                (1.0 - s) * (1.0 - s) * (1.0 + 2.0 * s)
+            }
+        }
+    }
+
+    /** True once the off-screen ground beneath Inky has frozen from the Molten Era into the Ice Age. */
+    fun isFallingGroundIceAge(): Boolean =
+        phase == Phase.ICE_AGE || (phase == Phase.FALLING && getFallingProgress() >= 0.45)
+
+    /** True while Inky has remembered Newton's Law and is plunging back toward the ground. */
+    fun isPlungingFromOrbit(): Boolean = phase == Phase.FALLING && getFallingProgress() >= 0.54
+
+    /**
+     * Character foot Y position as a fraction of a 540 px virtual screen height during [Phase.FALLING],
+     * matching ground level (416 / 540) at launch (u = 0) and touchdown (u = 1).
+     */
+    fun getFallingCharacterYFraction(): Double {
+        val groundFrac = 416.0 / 540.0
+        if (phase != Phase.FALLING) return groundFrac
+        val u = getFallingProgress()
+        val yPx = when {
+            u < 0.36 -> 416.0 - 211.0 * kotlin.math.sin((u / 0.36) * (kotlin.math.PI / 2.0))
+            u < 0.54 -> 205.0 - 18.0 * kotlin.math.sin(((u - 0.36) / 0.18) * kotlin.math.PI)
+            else -> {
+                val s = ((u - 0.54) / 0.46).coerceIn(0.0, 1.0)
+                205.0 + (416.0 - 205.0) * s * s
+            }
+        }
+        return yPx / 540.0
+    }
+
+    /**
+     * Normalized 0..1 height of the Snow Mountain built by tapping Space during [Phase.FALLING]; remains > 0 at
+     * the entry spot of [Phase.ICE_AGE] so Inky visibly runs off the snow mountain he landed on.
+     */
+    fun getSnowMountainHeight(): Double = when (phase) {
+        Phase.FALLING -> when (snowTaps) {
+            0 -> 0.0
+            1 -> 0.50
+            2 -> 0.66
+            3 -> 0.80
+            4 -> 0.91
+            else -> 1.0
+        }
+        Phase.ICE_AGE -> landedSnowMountainHeight
+        else -> 0.0
+    }
+
+    /** Hazard kind for the [index]-th Molten Era hazard in [getHazardStarts]. */
+    fun getMoltenHazardKind(index: Int): MoltenHazardKind =
+        MOLTEN_HAZARD_KINDS[index.coerceIn(0, MOLTEN_HAZARD_KINDS.lastIndex)]
+
+    /** Hazard kind for the [index]-th Ice Age hazard in [getHazardStarts]. */
+    fun getIceHazardKind(index: Int): IceHazardKind =
+        ICE_HAZARD_KINDS[index.coerceIn(0, ICE_HAZARD_KINDS.lastIndex)]
+
+    /** Height in jump-height units (0.0 for ground orbs, platform height for elevated orbs) of the [index]-th orb. */
+    fun getMemoryOrbHeight(index: Int): Double {
+        if (index !in MEMORY_POSITIONS.indices) return 0.0
+        val x = MEMORY_POSITIONS[index]
+        for (p in IceProps.PLATFORMS) {
+            if (x >= p.startX && x <= p.endX) return p.jumpHeight
+        }
+        return 0.0
+    }
+
+    /**
+     * Current 4-frame snow puff animation index (0..3), active when tapping Space to build the Snow Mountain or
+     * immediately upon crashing down onto the Snow Mountain at the start of [Phase.ICE_AGE]; `-1` when inactive.
+     */
+    fun getSnowPuffFrame(): Int = when (phase) {
+        Phase.FALLING -> IceProps.snowPuffFrame(snowTapPuffElapsed)
+        Phase.ICE_AGE -> if (snowLandingAchieved && phaseWalked() < 0.8) IceProps.snowPuffFrame(phaseElapsed) else -1
+        else -> -1
+    }
+
+    /** Width in level units of the [index]-th hazard in [getHazardStarts]. */
+    fun getHazardWidth(index: Int): Double = when (phase) {
+        Phase.MOLTEN_ERA -> MOLTEN_HAZARD_WIDTHS[index.coerceIn(0, MOLTEN_HAZARD_WIDTHS.lastIndex)]
+        Phase.ICE_AGE -> HAZARD_WIDTH
+        else -> 0.0
     }
 
     /** Level positions of the Memory Orbs placed in the Ice Age. */
     fun getMemoryPositions(): DoubleArray = if (phase == Phase.ICE_AGE) MEMORY_POSITIONS.copyOf() else DoubleArray(0)
 
     /** Converts a level position into a screen-width fraction using the current camera. */
-    fun levelToScreenX(levelX: Double): Double = if (isRunningPhase()) {
-        ENTRY_SCREEN_X + (levelX - (getCameraDistance() - phaseStartDistance)) * screenSpeed()
+    fun levelToScreenX(levelX: Double): Double = if (isWorldCameraPhase()) {
+        ENTRY_SCREEN_X + (getPhaseStartDistance() + levelX - getCameraDistance()) * screenSpeed()
     } else {
         RUN_SCREEN_X
     }
@@ -459,6 +901,10 @@ class GameModel {
     fun getLives(): Int = lives
 
     fun getScore(): Int = score
+
+    fun getComboCount(): Int = comboCount
+
+    fun getLastScoreDelta(): Int = lastScoreDelta
 
     fun getCollectedMemories(): Int = collectedMemoryCount
 
@@ -499,4 +945,32 @@ class GameModel {
     fun didLandOnSnow(): Boolean = snowLandingAchieved
 
     fun getInitials(): String = initials.concatToString()
+
+    /** Normalized 0..1 camera shake impulse, decaying quickly after impacts, launches, and pickups. */
+    fun getScreenShake(): Double = screenShake
+
+    /** Enables the frozen-world soul-guide respawn sequence (used by the interactive Web client). */
+    fun setSoulRespawnEnabled(enabled: Boolean) {
+        soulRespawnEnabled = enabled
+    }
+
+    /** True while time is frozen and the player is guiding Inky's soul back to the checkpoint. */
+    fun isSoulMode(): Boolean = soulMode
+
+    /** Normalized 0..1 progress of the world collapsing during soul mode. */
+    fun getSoulCollapseProgress(): Double =
+        if (soulMode) (soulCollapseElapsed / SOUL_COLLAPSE_DURATION).coerceIn(0.0, 1.0) else 0.0
+
+    /** Normalized 0..1 damage flash impulse when Inky loses a life. */
+    fun getHurtFlash(): Double = hurtFlash
+
+    /** 0..1 progress of the latest crystal/orb pickup sparkle burst, or -1 if inactive. */
+    fun getPickupBurstProgress(): Double =
+        if (pickupBurstElapsed.isFinite() && pickupBurstElapsed < 0.45) pickupBurstElapsed / 0.45 else -1.0
+
+    /** World X (same coordinate space as [getCameraDistance]) of the latest pickup burst. */
+    fun getPickupBurstWorldX(): Double = pickupBurstWorldX
+
+    /** Jump-height elevation of the latest pickup burst. */
+    fun getPickupBurstHeight(): Double = pickupBurstHeight
 }
