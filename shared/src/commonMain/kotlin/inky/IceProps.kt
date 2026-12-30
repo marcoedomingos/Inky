@@ -63,14 +63,8 @@ object IceProps {
         Platform(16.86, 17.56, 0.64, ICE_BLOCK),
     )
 
-    /** Minimal landmarks framing the start, mid-path, and finish of the Ice Age. */
-    val DECORATIONS = arrayOf(
-        Decor(0.85, WOOD_SIGN, 82.0),
-        Decor(2.15, PINE_TREE, 118.0),
-        Decor(9.45, PINE_TREE, 124.0),
-        Decor(20.10, PINE_TREE, 122.0),
-        Decor(21.25, ICE_LANTERN, 84.0),
-    )
+    /** Zero non-interactive decorative clutter: every sprite on screen has a gameplay purpose. */
+    val DECORATIONS = emptyArray<Decor>()
 
     /** Selects the 3-stage Snow Mountain sprite for a normalized [snowMountainHeight] in (0..1]. */
     fun snowMountainSprite(snowMountainHeight: Double): Sprite = when {

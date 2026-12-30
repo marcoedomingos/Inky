@@ -111,6 +111,61 @@ class GameModel {
     private val collectedMemories = BooleanArray(MEMORY_TOTAL)
     private val initials = CharArray(3) { 'A' }
 
+    /** Active patrolling enemies that can be stomped from above to bounce, gain score/combo, and reset double-jump. */
+    class Enemy(
+        val phase: Phase,
+        val minX: Double,
+        val maxX: Double,
+        val speed: Double,
+        var x: Double,
+        var dir: Double = 1.0,
+        var alive: Boolean = true,
+    )
+
+    private val enemies = arrayOf(
+        Enemy(Phase.MOLTEN_ERA, 4.3, 5.7, 0.85, 4.5, 1.0),
+        Enemy(Phase.MOLTEN_ERA, 12.8, 14.5, 1.05, 13.4, 1.0),
+        Enemy(Phase.ICE_AGE, 4.0, 6.2, 0.95, 4.8, 1.0),
+        Enemy(Phase.ICE_AGE, 14.0, 15.8, 1.10, 14.6, 1.0),
+        Enemy(Phase.ICE_AGE, 18.2, 19.8, 1.15, 19.0, -1.0),
+    )
+
+    private var stompCount = 0
+
+    /** Small shard pickups arranged in jump arcs over hazards so every jump has a visible, rewarding path. */
+    class ArcPickup(val phase: Phase, val x: Double, val height: Double, var collected: Boolean = false)
+
+    private val arcPickups: List<ArcPickup> = buildList {
+        val moltenArcs = doubleArrayOf(3.0, 9.0, 15.0)
+        val iceArcs = doubleArrayOf(3.0, 7.0, 11.0, 15.0, 19.0)
+        for ((phaseKind, starts) in listOf(Phase.MOLTEN_ERA to moltenArcs, Phase.ICE_AGE to iceArcs)) {
+            for (s in starts) {
+                for (i in 0 until 5) {
+                    val t = i / 4.0
+                    add(ArcPickup(phaseKind, s - 0.15 + t * 1.1, 0.25 + 0.55 * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0))))
+                }
+            }
+        }
+    }
+    private var arcPickupCount = 0
+
+    /** Floating blocks suspended above the path that Inky can jump up and bonk from underneath for bonus points! */
+    class BonkBlock(
+        val phase: Phase,
+        val x: Double,
+        val height: Double,
+        var bonked: Boolean = false,
+        var bumpElapsed: Double = Double.POSITIVE_INFINITY,
+    )
+
+    private val bonkBlocks = arrayOf(
+        BonkBlock(Phase.MOLTEN_ERA, 5.0, 0.78),
+        BonkBlock(Phase.MOLTEN_ERA, 11.4, 0.78),
+        BonkBlock(Phase.ICE_AGE, 5.4, 0.78),
+        BonkBlock(Phase.ICE_AGE, 13.8, 0.78),
+    )
+    private var bonkCount = 0
+
     private var phase = Phase.WHITE_VOID
     private var phaseElapsed = 0.0
     private var runTimeSeconds = 0.0
@@ -158,6 +213,9 @@ class GameModel {
     private var soulTargetDistance = 0.0
     private var soulCollapseElapsed = 0.0
     private val SOUL_COLLAPSE_DURATION = 5.5
+    private var dashCooldown = 0.0
+    private var dashRemaining = 0.0
+    private var lavaWallLevelX = -1.8
     private var pickupBurstElapsed = Double.POSITIVE_INFINITY
     private var pickupBurstWorldX = 0.0
     private var pickupBurstHeight = 0.0
@@ -194,6 +252,19 @@ class GameModel {
                 if (!tryJump()) jumpBufferRemaining = JUMP_BUFFER
             }
         }
+    }
+
+    /** Triggers a snappy forward air/ground dash on a short cooldown (Shift / K / X). */
+    fun dash(): Boolean {
+        if (soulMode || (phase != Phase.WHITE_VOID && phase != Phase.MOLTEN_ERA && phase != Phase.ICE_AGE)) return false
+        if (dashCooldown > 0.0) return false
+        dashCooldown = 1.1
+        dashRemaining = 0.16
+        runSpeed = facing * 2.6
+        if (airborne) verticalVelocity = maxOf(verticalVelocity, 0.25)
+        landingSquash = 0.35
+        screenShake = maxOf(screenShake, 0.22)
+        return true
     }
 
     /** Releasing the jump input early while rising cuts the jump short (variable jump height). */
@@ -328,6 +399,76 @@ class GameModel {
         return 0.0
     }
 
+    private fun stepPickups(realStep: Double) {
+        val px = phaseWalked()
+        for (p in arcPickups) {
+            if (p.phase != phase || p.collected) continue
+            if (kotlin.math.abs(px - p.x) < 0.2 && kotlin.math.abs(height - p.height) < 0.3) {
+                p.collected = true
+                arcPickupCount++
+                score += 50
+                lastScoreDelta = 50
+            }
+        }
+        for (b in bonkBlocks) {
+            if (b.bumpElapsed.isFinite()) b.bumpElapsed += realStep
+            if (b.phase != phase || b.bonked) continue
+            if (verticalVelocity > 0.0 && kotlin.math.abs(px - b.x) < 0.34 && height >= b.height - 0.16 && height <= b.height + 0.12) {
+                b.bonked = true
+                b.bumpElapsed = 0.0
+                bonkCount++
+                comboCount++
+                val pts = 150 * comboCount.coerceAtMost(4)
+                lastScoreDelta = pts
+                score += pts
+                verticalVelocity = -0.6
+                screenShake = maxOf(screenShake, 0.28)
+                pickupBurstWorldX = phaseStartDistance + b.x
+                pickupBurstHeight = b.height + 0.15
+                pickupBurstElapsed = 0.0
+            }
+        }
+    }
+
+    private fun stepEnemies(realStep: Double) {
+        stepPickups(realStep)
+        val playerX = phaseWalked()
+        for (e in enemies) {
+            if (e.phase != phase || !e.alive) continue
+            e.x += e.dir * e.speed * realStep
+            if (e.x <= e.minX) {
+                e.x = e.minX
+                e.dir = 1.0
+            } else if (e.x >= e.maxX) {
+                e.x = e.maxX
+                e.dir = -1.0
+            }
+            if (soulRespawnEnabled && kotlin.math.abs(playerX - e.x) < 0.34) {
+                if (verticalVelocity < 0.0 && height > 0.14) {
+                    // Clean Mario-style stomp! Bounce, defeat, reset double-jump, boost combo!
+                    e.alive = false
+                    stompCount++
+                    comboCount++
+                    val pts = 200 * comboCount.coerceAtMost(4)
+                    lastScoreDelta = pts
+                    score += pts
+                    verticalVelocity = JUMP_VELOCITY * 0.88
+                    airborne = true
+                    airJumpsRemaining = 1
+                    landingSquash = 0.55
+                    screenShake = maxOf(screenShake, 0.36)
+                    hitstopRemaining = 0.045
+                    pickupBurstWorldX = phaseStartDistance + e.x
+                    pickupBurstHeight = 0.12
+                    pickupBurstElapsed = 0.0
+                } else if (height < 0.24 && dashRemaining <= 0.0) {
+                    retryCurrentPhase()
+                    return
+                }
+            }
+        }
+    }
+
     private fun checkIceSprings() {
         if (phase != Phase.ICE_AGE) return
         val x = phaseWalked()
@@ -373,6 +514,11 @@ class GameModel {
         if (pickupBurstElapsed.isFinite()) pickupBurstElapsed += realStep
         screenShake = maxOf(0.0, screenShake - realStep * 3.8)
         hurtFlash = maxOf(0.0, hurtFlash - realStep * 1.8)
+        dashCooldown = maxOf(0.0, dashCooldown - realStep)
+        if (dashRemaining > 0.0) {
+            dashRemaining = maxOf(0.0, dashRemaining - realStep)
+            runSpeed = facing * 2.6
+        }
         if (hitstopRemaining > 0.0) {
             hitstopRemaining = maxOf(0.0, hitstopRemaining - realStep)
             return
@@ -427,6 +573,7 @@ class GameModel {
             }
             Phase.MOLTEN_ERA -> {
                 advanceRunner(realStep)
+                stepPickups(realStep)
                 phaseElapsed += realStep
                 if (phaseWalked() >= 10.6 && checkpointDistance < phaseStartDistance + 10.6) {
                     checkpointDistance = phaseStartDistance + 10.6
@@ -467,9 +614,10 @@ class GameModel {
             }
             Phase.ICE_AGE -> {
                 advanceRunner(realStep)
+                stepPickups(realStep)
                 phaseElapsed += realStep
-                if (phaseWalked() >= ICE_LENGTH * 0.5 && checkpointDistance < phaseStartDistance + ICE_LENGTH * 0.5) {
-                    checkpointDistance = phaseStartDistance + ICE_LENGTH * 0.5
+                if (phaseWalked() >= 9.8 && checkpointDistance < phaseStartDistance + 9.8) {
+                    checkpointDistance = phaseStartDistance + 9.8
                 }
                 checkIceSprings()
                 collectAvailableMemories()
@@ -583,6 +731,7 @@ class GameModel {
     private fun changePhase(nextPhase: Phase, resetStageOrigin: Boolean = true) {
         if (nextPhase == Phase.MOLTEN_ERA) {
             moltenPhaseStartDistance = distance
+            lavaWallLevelX = -1.8
         }
         phase = nextPhase
         phaseElapsed = 0.0
@@ -630,6 +779,22 @@ class GameModel {
         moltenGeyserActive = false
         soulMode = false
         soulCollapseElapsed = 0.0
+        dashCooldown = 0.0
+        dashRemaining = 0.0
+        lavaWallLevelX = -1.8
+        stompCount = 0
+        arcPickupCount = 0
+        for (p in arcPickups) p.collected = false
+        bonkCount = 0
+        for (b in bonkBlocks) {
+            b.bonked = false
+            b.bumpElapsed = Double.POSITIVE_INFINITY
+        }
+        for (e in enemies) {
+            e.alive = true
+            e.x = (e.minX + e.maxX) * 0.5
+            e.dir = 1.0
+        }
     }
 
     fun getNarration(): String = when (phase) {
@@ -719,7 +884,7 @@ class GameModel {
     /** Level X of the current phase's mid-level checkpoint beacon. */
     fun getCheckpointLevelX(): Double = when (phase) {
         Phase.MOLTEN_ERA -> 10.6
-        Phase.ICE_AGE -> ICE_LENGTH * 0.5
+        Phase.ICE_AGE -> 9.8
         else -> -1.0
     }
 
@@ -960,6 +1125,28 @@ class GameModel {
     /** Normalized 0..1 progress of the world collapsing during soul mode. */
     fun getSoulCollapseProgress(): Double =
         if (soulMode) (soulCollapseElapsed / SOUL_COLLAPSE_DURATION).coerceIn(0.0, 1.0) else 0.0
+
+    /** True while Inky is mid-dash (speed burst + brief lava-wall grace). */
+    fun isDashing(): Boolean = dashRemaining > 0.0
+
+    /** 0..1 dash readiness (1.0 = ready to dash). */
+    fun getDashReadyFraction(): Double = (1.0 - dashCooldown / 1.1).coerceIn(0.0, 1.0)
+
+    /** Active patrolling enemies in the current phase. */
+    fun getEnemies(): List<Enemy> = enemies.filter { it.phase == phase && it.alive }
+
+    fun getArcPickups(): List<ArcPickup> = arcPickups.filter { it.phase == phase && !it.collected }
+
+    fun getArcPickupCount(): Int = arcPickupCount
+
+    fun getBonkBlocks(): List<BonkBlock> = bonkBlocks.filter { it.phase == phase }
+
+    fun getBonkCount(): Int = bonkCount
+
+    fun getStompCount(): Int = stompCount
+
+    /** Level X of the chasing molten lava wall during [Phase.MOLTEN_ERA] (Web time-attack mode). */
+    fun getLavaWallLevelX(): Double = lavaWallLevelX
 
     /** Normalized 0..1 damage flash impulse when Inky loses a life. */
     fun getHurtFlash(): Double = hurtFlash

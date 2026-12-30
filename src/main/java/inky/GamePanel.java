@@ -104,6 +104,9 @@ final class GamePanel extends JPanel implements KeyListener {
             g.translate(Math.sin(animationTimeSeconds * 58.0) * amp, Math.cos(animationTimeSeconds * 73.0) * amp * 0.7);
         }
         drawScene(g);
+        drawArcPickups(g);
+        drawBonkBlocks(g);
+        drawActiveEnemies(g);
         drawPickupBurst(g);
         double hurt = model.getHurtFlash();
         if (hurt > 0.01) {
@@ -181,10 +184,10 @@ final class GamePanel extends JPanel implements KeyListener {
     private void drawMoltenClimbPlatforms(Graphics2D g) {
         // Exact measured row-2 bounds of molten_platforms.png (1024x576): 4 floating cracked-lava slabs.
         int[][] srcRects = {
-                {42, 236, 145, 148},
-                {224, 236, 239, 148},
-                {496, 236, 302, 148},
-                {834, 236, 140, 148},
+                {42, 276, 145, 106},
+                {224, 276, 239, 106},
+                {496, 276, 302, 106},
+                {834, 276, 140, 106},
         };
         MoltenProps.Platform[] platforms = MoltenProps.INSTANCE.getPLATFORMS();
         for (int i = 0; i < platforms.length; i++) {
@@ -195,10 +198,10 @@ final class GamePanel extends JPanel implements KeyListener {
                 continue;
             }
             int cx = (int) Math.round((leftPx + rightPx) * 0.5);
-            int w = Math.max(108, (int) Math.round(rightPx - leftPx + 32));
+            int w = Math.max(108, (int) Math.round(rightPx - leftPx + 24));
             int[] sr = srcRects[i % srcRects.length];
-            int h = Math.min(82, (int) Math.round(w * (sr[3] / (double) sr[2])));
-            int topY = (int) Math.round(410 - p.getJumpHeight() * 120) - 6;
+            int h = Math.min(62, (int) Math.round(w * (sr[3] / (double) sr[2])));
+            int topY = (int) Math.round(410 - p.getJumpHeight() * 120);
             float gr = w * 0.6f;
             g.setPaint(new java.awt.RadialGradientPaint(cx, topY + h * 0.72f, gr,
                     new float[]{0f, 1f},
@@ -1072,6 +1075,80 @@ final class GamePanel extends JPanel implements KeyListener {
         }
     }
 
+    private void drawArcPickups(Graphics2D g) {
+        java.util.List<GameModel.ArcPickup> list = model.getArcPickups();
+        if (list.isEmpty()) return;
+        boolean isIce = model.getPhase() == GameModel.Phase.ICE_AGE;
+        Color fill = isIce ? new Color(150, 240, 255) : new Color(255, 196, 90);
+        for (int i = 0; i < list.size(); i++) {
+            GameModel.ArcPickup p = list.get(i);
+            int sx = (int) Math.round(levelPx(p.getX()));
+            if (sx < -30 || sx > WIDTH + 30) continue;
+            int bob = (int) Math.round(Math.sin(animationTimeSeconds * 4.0 + i * 0.9) * 3.0);
+            int sy = (int) Math.round(386 - p.getHeight() * 120) + bob;
+            g.setColor(new Color(fill.getRed(), fill.getGreen(), fill.getBlue(), 85));
+            g.fillOval(sx - 12, sy - 12, 24, 24);
+            int[] xs = {sx, sx + 5, sx, sx - 5};
+            int[] ys = {sy - 7, sy, sy + 7, sy};
+            g.setColor(fill);
+            g.fillPolygon(xs, ys, 4);
+            g.setColor(HUD_INK);
+            g.setStroke(new BasicStroke(1.5f));
+            g.drawPolygon(xs, ys, 4);
+        }
+    }
+
+    private void drawBonkBlocks(Graphics2D g) {
+        java.util.List<GameModel.BonkBlock> list = model.getBonkBlocks();
+        if (list.isEmpty()) return;
+        boolean isIce = model.getPhase() == GameModel.Phase.ICE_AGE;
+        for (GameModel.BonkBlock b : list) {
+            int sx = (int) Math.round(levelPx(b.getX()));
+            if (sx < -60 || sx > WIDTH + 60) continue;
+            double bump = (Double.isFinite(b.getBumpElapsed()) && b.getBumpElapsed() < 0.22)
+                    ? Math.sin((b.getBumpElapsed() / 0.22) * Math.PI) * 14.0 : 0.0;
+            int cy = (int) Math.round(396 - b.getHeight() * 120 - bump);
+            java.awt.Composite saved = g.getComposite();
+            if (b.getBonked()) {
+                g.setComposite(java.awt.AlphaComposite.getInstance(java.awt.AlphaComposite.SRC_OVER, 0.45f));
+            }
+            if (isIce) {
+                drawIceProp(g, IceProps.INSTANCE.getICE_BLOCK(), sx, cy + 16, 34);
+            } else {
+                drawProp(g, MoltenProps.INSTANCE.getMAGMA_BLOCK(), sx, cy + 20, 42);
+            }
+            g.setComposite(saved);
+            if (!b.getBonked()) {
+                drawCentered(g, "?", sx, cy + 5, new Font(Font.SANS_SERIF, Font.BOLD, 17),
+                        isIce ? new Color(224, 247, 255) : new Color(255, 229, 143));
+            }
+        }
+    }
+
+    private void drawActiveEnemies(Graphics2D g) {
+        java.util.List<GameModel.Enemy> list = model.getEnemies();
+        if (list.isEmpty()) return;
+        for (GameModel.Enemy e : list) {
+            int sx = (int) Math.round(levelPx(e.getX()));
+            if (sx < -80 || sx > WIDTH + 80) continue;
+            int hop = (int) Math.round(Math.abs(Math.sin(animationTimeSeconds * 6.5 + e.getMinX())) * 6.0);
+            int baseY = 416 - hop;
+            g.setColor(new Color(8, 10, 20, 95));
+            g.fillOval(sx - 22, 408, 44, 10);
+            java.awt.geom.AffineTransform saved = g.getTransform();
+            if (e.getPhase() == GameModel.Phase.ICE_AGE) {
+                g.translate(sx, baseY);
+                g.scale(e.getDir() >= 0 ? -1.0 : 1.0, 1.0);
+                drawIceProp(g, IceProps.INSTANCE.getANGRY_SNOWBALL(), 0, 0, 56);
+            } else {
+                g.translate(sx, baseY - 24);
+                g.rotate(animationTimeSeconds * 4.5 * e.getDir());
+                drawProp(g, MoltenProps.INSTANCE.getMAGMA_BLOCK(), 0, 24, 48);
+            }
+            g.setTransform(saved);
+        }
+    }
+
     private void drawPickupBurst(Graphics2D g) {
         double p = model.getPickupBurstProgress();
         if (p < 0.0) {
@@ -1377,6 +1454,9 @@ final class GamePanel extends JPanel implements KeyListener {
         } else if (event.getKeyCode() == KeyEvent.VK_RIGHT || event.getKeyCode() == KeyEvent.VK_D) {
             rightHeld = true;
             updateDirection();
+        } else if (event.getKeyCode() == KeyEvent.VK_SHIFT || event.getKeyCode() == KeyEvent.VK_K
+                || event.getKeyCode() == KeyEvent.VK_X) {
+            model.dash();
         } else if (event.getKeyCode() == KeyEvent.VK_ENTER) {
             model.continueFromVoid();
             repaint();

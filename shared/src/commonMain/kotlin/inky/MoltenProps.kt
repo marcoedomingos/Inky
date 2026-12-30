@@ -49,11 +49,8 @@ object MoltenProps {
     const val LAVA_ANIM_FRAMES = 8
     private const val LAVA_FRAME_SECONDS = 0.115
 
-    /** Minimal volcanic landmarks along the Molten Era path; the brazier is now the live checkpoint beacon. */
-    val DECORATIONS = arrayOf(
-        Decor(1.85, MINI_VOLCANO, 118.0),
-        Decor(10.75, MINI_VOLCANO, 122.0),
-    )
+    /** Zero non-interactive decorative clutter: every sprite on screen has a gameplay purpose. */
+    val DECORATIONS = emptyArray<Decor>()
 
     /** Crystal sprite used for each White Void memory trigger index (0..2). */
     fun voidTriggerSprite(index: Int): Sprite = if (index == 0) CRYSTAL_CLUSTER else CRYSTAL_LARGE
