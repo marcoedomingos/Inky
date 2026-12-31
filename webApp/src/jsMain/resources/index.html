@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#101a3d">
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23168cf4'/%3E%3C/svg%3E">
-    <title>Inky — A tiny memory adventure</title>
+    <link rel="icon" type="image/png" href="favicon.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <title>Inky — Endless Vertical Climb</title>
     <style>
         :root {
             color-scheme: dark;
@@ -32,6 +33,14 @@
             font-size: clamp(1.4rem, 3vw, 2rem);
             letter-spacing: .16em;
             text-align: center;
+        }
+
+        .brand-logo {
+            display: block;
+            height: clamp(54px, 8vw, 76px);
+            width: auto;
+            margin: 0 auto 12px;
+            filter: drop-shadow(0 6px 18px rgba(0, 174, 239, 0.35));
         }
 
         .frame {
@@ -110,7 +119,15 @@
 
         @media (max-width: 560px) {
             body { padding: 12px; }
-            .frame { border-radius: 12px; }
+            .brand-logo {
+            display: block;
+            height: clamp(54px, 8vw, 76px);
+            width: auto;
+            margin: 0 auto 12px;
+            filter: drop-shadow(0 6px 18px rgba(0, 174, 239, 0.35));
+        }
+
+        .frame { border-radius: 12px; }
             .controls { gap: 8px; padding: 12px 8px 8px; }
             button { flex: 1 1 42%; padding-inline: 10px; }
             .hint { font-size: .8rem; }
@@ -119,6 +136,7 @@
 </head>
 <body>
 <main>
+    <img class="brand-logo" src="inky_logo.png" alt="Inky">
     <div class="frame">
         <canvas id="game" width="960" height="540" tabindex="0"
                 aria-label="Inky arcade game. Use Space to jump or tap the game to act."></canvas>

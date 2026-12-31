@@ -35,9 +35,10 @@ class VerticalGameModelTest {
     }
 
     @Test
-    fun eraThresholdsMatchIceAndCloud9Milestones() {
+    fun eraThresholdsMatchIceOrbitAndAsteroidMilestones() {
         assertEquals(180, VerticalGameModel.ICE_ERA_METERS)
-        assertEquals(380, VerticalGameModel.CLOUD9_ERA_METERS)
-        assertTrue(VerticalGameModel.ICE_ERA_METERS < VerticalGameModel.CLOUD9_ERA_METERS)
+        assertEquals(380, VerticalGameModel.ORBIT_ERA_METERS)
+        assertEquals(520, VerticalGameModel.ASTEROID_ERA_METERS)
+        assertTrue(VerticalGameModel.ICE_ERA_METERS < VerticalGameModel.ORBIT_ERA_METERS)
     }
 }

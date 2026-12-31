@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntOffset
@@ -59,6 +60,7 @@ import inky.android.R
 import kotlinx.coroutines.isActive
 import kotlin.math.min
 
+@Preview
 @Composable
 private fun HoldPad(label: String, modifier: Modifier, onHeldChange: (Boolean) -> Unit) {
     Box(
